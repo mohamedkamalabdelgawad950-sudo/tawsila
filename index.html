@@ -288,6 +288,28 @@ textarea.area:focus{border-color:#FF6B00;box-shadow:0 0 0 3px rgba(255,107,0,.1)
 .pay-opt .rad{width:20px;height:20px;border-radius:50%;border:2px solid #DCDCE0;flex:none}
 .pay-opt.on .rad{border:6px solid #FF6B00}
 .warn{background:#FFF7E6;border:1px solid #FBE0A6;color:#8A5B00;font-size:11.5px;border-radius:12px;padding:10px 12px;line-height:1.6;margin-bottom:14px}
+
+/* owner menu editor + availability */
+.seg{display:flex;gap:6px;background:#F0F0F2;padding:4px;border-radius:13px;margin:0 18px 14px}
+.seg button{flex:1;height:38px;border-radius:10px;font-size:13px;font-weight:700;color:#7A7A7E}
+.seg button.on{background:#fff;color:#1C1C1E;box-shadow:0 1px 4px rgba(0,0,0,.09)}
+.mrow{display:flex;align-items:center;gap:9px;padding:10px 0;border-bottom:1px solid #F5F5F5}
+.mrow:last-child{border-bottom:0}
+.mrow .mt{flex:1;min-width:0}
+.mrow h4{font-size:13.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mrow p{font-size:11.5px;color:#9A9A9E;margin-top:2px}
+.ibtn{width:32px;height:32px;border-radius:10px;background:#F4F4F6;display:grid;place-items:center;font-size:13px;flex:none}
+.ibtn.del{background:#FDECEC}
+.tg{width:42px;height:25px;border-radius:99px;background:#E4E4E7;position:relative;flex:none;transition:.18s}
+.tg i{position:absolute;top:3px;right:3px;width:19px;height:19px;border-radius:50%;background:#fff;transition:.18s;box-shadow:0 1px 3px rgba(0,0,0,.2)}
+.tg.on{background:#22A45D}
+.tg.on i{right:20px}
+.mitem.off{opacity:.6}
+.mitem.off .price{color:#8A8A8E}
+.mitem .lbl-off{font-size:11px;font-weight:800;color:#B04040;background:#FDECEC;padding:6px 9px;border-radius:9px;flex:none}
+.inp{width:100%;height:48px;border:1.5px solid #EFEFEF;border-radius:14px;background:#fff;padding:0 13px;font-size:14.5px;outline:none}
+.inp:focus{border-color:#FF6B00;box-shadow:0 0 0 3px rgba(255,107,0,.1)}
+.sheet .mrow{border:0;padding:2px 0 12px}
 </style>
 </head>
 <body>
@@ -456,6 +478,8 @@ var S = {
   orders: LS.get("td_orders", []),
   role: LS.get("td_role", ""),
   ownerOrders: [],
+  ownerTab: LS.get("td_otab", "orders"),
+  menu: LS.get("td_menu", {}),
   seq: LS.get("td_seq", 1041),
   route: { name: "home" },
   cat: "الكل",
@@ -466,12 +490,16 @@ var S = {
 };
 if (!S.cart || typeof S.cart !== "object" || !S.cart.items) S.cart = { store: null, items: {} };
 if (!Array.isArray(S.orders)) S.orders = [];
+if (!S.menu || typeof S.menu !== "object" || !Object.keys(S.menu).length) S.menu = {};
+if (S.ownerTab !== "menu") S.ownerTab = "orders";
 
 function saveCart() { LS.set("td_cart", S.cart); }
 function saveOrders() { LS.set("td_orders", S.orders); }
 function saveUser() { LS.set("td_user", S.user); }
 function saveRole() { LS.set("td_role", S.role); }
 function saveAddr() { LS.set("td_address", S.address); }
+function saveMenu() { LS.set("td_menu", S.menu); }
+function saveOwnerTab() { LS.set("td_otab", S.ownerTab); }
 
 /* ================= CLOUD (Supabase) ================= */
 var CLOUD = (function () {
@@ -588,8 +616,155 @@ var CLOUD = (function () {
     }).then(function (rows) { done(!!(rows && rows[0])); })
       ["catch"](function () { done(false); });
   }
-  return { push: push, pull: pull, pullOwner: pullOwner, setStatus: setStatus, toOrder: toOrder, canUse: canUse };
+  return { push: push, pull: pull, pullOwner: pullOwner, setStatus: setStatus, toOrder: toOrder, canUse: canUse, BASE: BASE, headers: headers };
 })();
+
+/* ================= MENU (menu_items in the cloud) ================= */
+var MENU = (function () {
+  var T = CLOUD.BASE + "/rest/v1/menu_items";
+  var COLS = "id,store_id,name,description,price,category,available,owner_phone";
+  function req(method, qs, body, done) {
+    if (!CLOUD.canUse()) { done(null, "offline"); return; }
+    fetch(T + (qs || ""), {
+      method: method,
+      headers: CLOUD.headers({ "Content-Type": "application/json", "Prefer": "return=representation" }),
+      body: body ? JSON.stringify(body) : undefined
+    }).then(function (res) {
+      if (!res.ok) {
+        return res.text().then(function (t) {
+          throw new Error("http " + res.status + " " + String(t).slice(0, 160));
+        });
+      }
+      if (res.status === 204) return [];
+      return res.json();
+    }).then(function (rows) {
+      done(Array.isArray(rows) ? rows : [], null);
+    })["catch"](function (e) {
+      done(null, String((e && e.message) || e));
+    });
+  }
+  function toItem(r) {
+    return {
+      id: r.id,
+      storeId: r.store_id,
+      name: r.name,
+      desc: r.description || "",
+      price: Number(r.price) || 0,
+      category: r.category || "منيو",
+      available: r.available !== false,
+      ownerPhone: r.owner_phone || ""
+    };
+  }
+  function list(storeId, done) {
+    req("GET", "?select=" + COLS + "&store_id=eq." + encodeURIComponent(storeId) + "&order=category.asc,name.asc", null, function (rows, err) {
+      if (!rows) { done(null, err); return; }
+      done(rows.map(toItem), null);
+    });
+  }
+  function add(item, ownerPhone, done) {
+    var row = {
+      store_id: item.storeId, name: item.name, description: item.desc || null,
+      price: Number(item.price) || 0, category: item.category || null,
+      available: item.available !== false, owner_phone: ownerPhone
+    };
+    req("POST", "", [row], function (rows, err) {
+      if (!rows) { done(null, err); return; }
+      done(rows[0] ? toItem(rows[0]) : null, null);
+    });
+  }
+  function patch(id, fields, done) {
+    var row = {};
+    if (fields.name !== undefined) row.name = fields.name;
+    if (fields.desc !== undefined) row.description = fields.desc || null;
+    if (fields.price !== undefined) row.price = Number(fields.price) || 0;
+    if (fields.category !== undefined) row.category = fields.category || null;
+    if (fields.available !== undefined) row.available = !!fields.available;
+    req("PATCH", "?id=eq." + encodeURIComponent(id), row, function (rows, err) {
+      if (!rows) { done(null, err); return; }
+      done(rows[0] ? toItem(rows[0]) : null, null);
+    });
+  }
+  function remove(id, done) {
+    req("DELETE", "?id=eq." + encodeURIComponent(id), null, function (rows, err) {
+      if (!rows) { done(false, err); return; }
+      done(rows.length > 0, null);
+    });
+  }
+  return { list: list, add: add, patch: patch, remove: remove };
+})();
+
+/* ================= MENU MODEL ================= */
+/* the built-in menu, used before the cloud answers and when it cannot */
+function mockItems(storeId) {
+  var st = findStore(storeId), out = [], g, i, it;
+  if (!st) return out;
+  for (g = 0; g < st.groups.length; g++) {
+    for (i = 0; i < st.groups[g].items.length; i++) {
+      it = st.groups[g].items[i];
+      out.push({
+        id: "mock:" + st.id + ":" + i, storeId: st.id,
+        name: it[0], desc: it[1], price: it[2], category: st.groups[g].g,
+        available: true, emo: it[3], mock: true
+      });
+    }
+  }
+  return out;
+}
+function emoFor(storeId, name) {
+  var m = mockItems(storeId);
+  for (var i = 0; i < m.length; i++) if (m[i].name === name) return m[i].emo;
+  return "🍽️";
+}
+function cloudMenu(storeId) {
+  var a = S.menu[storeId];
+  return Array.isArray(a) ? a : null;
+}
+/* cloud rows when the store has them, the built-in menu otherwise */
+function menuOf(storeId) {
+  var a = cloudMenu(storeId);
+  return a && a.length ? a : mockItems(storeId);
+}
+function menuGroups(storeId) {
+  var items = menuOf(storeId), order = [], map = {}, i, c;
+  for (i = 0; i < items.length; i++) {
+    c = items[i].category || "منيو";
+    if (!map[c]) { map[c] = []; order.push(c); }
+    map[c].push(items[i]);
+  }
+  return order.map(function (k) { return { g: k, items: map[k] }; });
+}
+var menuBusy = {}, menuAt = {}, menuErr = {};
+function menuSync(storeId, force, done) {
+  if (!storeId) { if (done) done(false); return; }
+  if (!CLOUD.canUse()) {
+    if (!menuErr[storeId]) {
+      menuErr[storeId] = true;
+      if (S.route.name === "store" && S.route.id === storeId) render();
+    }
+    if (done) done(false);
+    return;
+  }
+  var now = Date.now();
+  if (menuBusy[storeId]) { if (done) done(false); return; }
+  if (!force && now - (menuAt[storeId] || 0) < 8000) { if (done) done(false); return; }
+  menuBusy[storeId] = true;
+  menuAt[storeId] = now;
+  MENU.list(storeId, function (items, err) {
+    menuBusy[storeId] = false;
+    if (!items) { menuErr[storeId] = true; if (done) done(false); return; }
+    menuErr[storeId] = false;
+    var next = items.map(function (it) { it.emo = emoFor(storeId, it.name); return it; });
+    var before = cloudMenu(storeId);
+    var changed = JSON.stringify(next) !== JSON.stringify(before || []);
+    S.menu[storeId] = next;
+    saveMenu();
+    if (changed) {
+      var r = S.route;
+      if ((r.name === "store" && r.id === storeId) || r.name === "owner" || r.name === "cart" || r.name === "checkout") render();
+    }
+    if (done) done(true);
+  });
+}
 
 var cloudBusy = false, cloudAt = 0;
 /* read this phone's orders from the cloud; anything still only on the
@@ -650,32 +825,50 @@ function findStore(id) {
 }
 function keyOf(storeId, name) { return storeId + "::" + name; }
 function itemByKey(key) {
-  var p = String(key).split("::");
-  var st = findStore(p[0]);
-  if (!st) return null;
-  for (var g = 0; g < st.groups.length; g++) {
-    var items = st.groups[g].items;
-    for (var i = 0; i < items.length; i++) {
-      if (items[i][0] === p[1]) {
-        return { key: key, storeId: st.id, name: items[i][0], desc: items[i][1], price: items[i][2], emo: items[i][3] };
-      }
+  var s = String(key), at = s.indexOf("::");
+  if (at < 0) return null;
+  var storeId = s.slice(0, at), name = s.slice(at + 2);
+  var items = menuOf(storeId), i;
+  for (i = 0; i < items.length; i++) {
+    if (items[i].name === name) {
+      return {
+        key: key, storeId: storeId, name: items[i].name, desc: items[i].desc,
+        price: items[i].price, emo: items[i].emo || "🍽️",
+        available: items[i].available !== false, itemId: items[i].id
+      };
     }
   }
   return null;
 }
+/* a line the customer can still order: it exists and the store did not mark it out */
 function cartLines() {
   var out = [];
   Object.keys(S.cart.items).forEach(function (k) {
     var q = S.cart.items[k];
     if (!q || q <= 0) return;
     var it = itemByKey(k);
-    if (it) { it.qty = q; out.push(it); }
+    if (it && it.available !== false) { it.qty = q; out.push(it); }
   });
   return out;
 }
 function cartCount() {
   var n = 0;
-  Object.keys(S.cart.items).forEach(function (k) { n += S.cart.items[k] || 0; });
+  Object.keys(S.cart.items).forEach(function (k) {
+    var q = S.cart.items[k];
+    if (!q || q <= 0) return;
+    var it = itemByKey(k);
+    if (it && it.available !== false) n += q;
+  });
+  return n;
+}
+function cartOffCount() {
+  var n = 0;
+  Object.keys(S.cart.items).forEach(function (k) {
+    var q = S.cart.items[k];
+    if (!q || q <= 0) return;
+    var it = itemByKey(k);
+    if (it && it.available === false) n += q;
+  });
   return n;
 }
 function cartSubtotal() {
@@ -692,6 +885,7 @@ function qtyOf(key) { return S.cart.items[key] || 0; }
 function addItem(key) {
   var it = itemByKey(key);
   if (!it) return;
+  if (it.available === false) { toast("الصنف ده غير متاح دلوقتي"); return; }
   if (S.cart.store && S.cart.store !== it.storeId && cartCount() > 0) {
     var other = findStore(S.cart.store);
     askSheet(
@@ -848,25 +1042,186 @@ function ownerOrderHTML(o) {
       : '<p class="note" style="margin-top:12px">الطلب خلص ✓</p>') +
     "</div>";
 }
+/* ---------- owner: menu editor ---------- */
+function ownerMenuItemHTML(it) {
+  return '<div class="mrow">' +
+    '<div class="mt"><h4' + (it.available ? "" : ' style="color:#9A9A9E"') + ">" + esc(it.name) + "</h4>" +
+      "<p>" + eg(it.price) + " • " + esc(it.category || "منيو") + " • " + (it.available ? "متاح" : "غير متاح") + "</p></div>" +
+    '<button class="tg' + (it.available ? " on" : "") + '" data-act="menu-toggle" data-id="' + esc(it.id) + '" aria-label="تبديل الإتاحة"><i></i></button>' +
+    '<button class="ibtn" data-act="menu-edit" data-id="' + esc(it.id) + '" aria-label="تعديل">✏️</button>' +
+    '<button class="ibtn del" data-act="menu-del" data-id="' + esc(it.id) + '" aria-label="حذف">🗑</button>' +
+    "</div>";
+}
+function ownerMenuHTML(st) {
+  var rows = cloudMenu(st.id);
+  if (!rows) {
+    menuSync(st.id, false);
+    return '<div class="card"><p class="note" style="margin:0">بنجيب منيو المتجر من السيرفر...</p></div>';
+  }
+  if (!rows.length) {
+    return '<div class="card"><h3 style="font-size:15px;margin-bottom:6px">المنيو فاضية</h3>' +
+      '<p class="note" style="margin:0 0 12px">مفيش أصناف على السيرفر للمتجر ده. انقل منيو التطبيق مرة واحدة وبعدين عدّل عليها.</p>' +
+      '<button class="btn sm" data-act="menu-import">انقل منيو التطبيق</button></div>';
+  }
+  var order = [], map = {};
+  rows.forEach(function (it) {
+    var c = it.category || "منيو";
+    if (!map[c]) { map[c] = []; order.push(c); }
+    map[c].push(it);
+  });
+  return '<button class="btn sm" data-act="menu-new" style="margin-bottom:12px">+ صنف جديد</button>' +
+    order.map(function (c) {
+      return '<div class="card" style="margin-bottom:12px;padding:6px 14px">' +
+        '<h3 style="font-size:12.5px;font-weight:800;color:#9A9A9E;margin:8px 0 0">' + esc(c) + "</h3>" +
+        map[c].map(ownerMenuItemHTML).join("") + "</div>";
+    }).join("");
+}
+var formEdit = null, formAvail = true;
+function menuFormSheet(id) {
+  var st = ownerStore();
+  if (!st) return;
+  var rows = cloudMenu(st.id) || [], it = null, i;
+  if (id) for (i = 0; i < rows.length; i++) if (rows[i].id === id) it = rows[i];
+  formEdit = it ? it.id : null;
+  formAvail = it ? it.available !== false : true;
+  var cats = [];
+  rows.forEach(function (r) { if (r.category && cats.indexOf(r.category) < 0) cats.push(r.category); });
+  if (!cats.length) cats = ["الأطباق"];
+  openSheet('<div class="sheet-bg" data-act="sheet-bg"><div class="sheet">' +
+    "<h3>" + (it ? "تعديل الصنف" : "صنف جديد") + "</h3>" +
+    '<p style="margin-bottom:14px">الاسم والسعر مطلوبين. الحفظ بيروح على السيرفر على طول.</p>' +
+    '<div class="field"><label>اسم الصنف</label><input class="inp" id="mname" value="' + esc(it ? it.name : "") + '" placeholder="مثال: طبق كشري وسط"></div>' +
+    '<div class="field"><label>الوصف</label><input class="inp" id="mdesc" value="' + esc(it ? it.desc : "") + '" placeholder="اختياري"></div>' +
+    '<div class="field"><label>السعر (ج.م)</label><input class="inp" id="mprice" type="number" inputmode="decimal" min="0" step="1" value="' + (it ? it.price : "") + '" placeholder="45"></div>' +
+    '<div class="field"><label>القسم</label><input class="inp" id="mcat" list="mcatlist" value="' + esc(it ? it.category : cats[0]) + '">' +
+      '<datalist id="mcatlist">' + cats.map(function (c) { return '<option value="' + esc(c) + '">'; }).join("") + "</datalist></div>" +
+    '<div class="mrow"><div class="mt"><h4>متاح للطلب</h4><p>لو مقفول، العميل يشوفه رمادي ومش يقدر يضيفه</p></div>' +
+      '<button class="tg' + (formAvail ? " on" : "") + '" data-act="form-avail" aria-label="الإتاحة"><i></i></button></div>' +
+    '<div class="err" id="mformerr"></div>' +
+    '<div class="btns"><button class="btn" data-act="menu-save">حفظ</button>' +
+    '<button class="btn grey" data-act="close-sheet">إلغاء</button></div>' +
+    "</div></div>");
+}
+function menuSaveForm() {
+  var st = ownerStore();
+  if (!st || !S.user) return;
+  var nameEl = document.getElementById("mname"), descEl = document.getElementById("mdesc");
+  var priceEl = document.getElementById("mprice"), catEl = document.getElementById("mcat");
+  var errEl = document.getElementById("mformerr");
+  function bad(m) { if (errEl) errEl.textContent = m; }
+  var name = (nameEl ? nameEl.value : "").trim();
+  var desc = (descEl ? descEl.value : "").trim();
+  var raw = (priceEl ? priceEl.value : "").replace(/[^\d.]/g, "");
+  var price = raw === "" ? NaN : Number(raw);
+  var cat = (catEl ? catEl.value : "").trim() || "منيو";
+  if (name.length < 2) { bad("اكتب اسم الصنف."); return; }
+  if (isNaN(price) || price < 0) { bad("اكتب سعر صح بالجنيه."); return; }
+  var rows = cloudMenu(st.id) || [], i;
+  for (i = 0; i < rows.length; i++) {
+    if (rows[i].id !== formEdit && rows[i].name.trim() === name) { bad("فيه صنف بنفس الاسم في المتجر."); return; }
+  }
+  var btn = document.querySelector('[data-act="menu-save"]');
+  if (btn) { btn.disabled = true; btn.textContent = "بيتحفظ..."; }
+  var editing = formEdit;
+  function done(item, err) {
+    if (btn) { btn.disabled = false; btn.textContent = "حفظ"; }
+    if (!item) { bad(err ? "مش عارف أحفظ على السيرفر، جرب تاني." : "مش مسموح تعدّل منيو المتجر ده."); return; }
+    item.emo = emoFor(st.id, item.name);
+    var list = (cloudMenu(st.id) || []).slice(), found = false, j;
+    for (j = 0; j < list.length; j++) if (list[j].id === item.id) { list[j] = item; found = true; }
+    if (!found) list.push(item);
+    S.menu[st.id] = list;
+    saveMenu();
+    closeSheet();
+    render();
+    toast(editing ? "الصنف اتعدّل" : "الصنف اتضاف");
+  }
+  if (editing) MENU.patch(editing, { name: name, desc: desc, price: price, category: cat, available: formAvail }, done);
+  else MENU.add({ storeId: st.id, name: name, desc: desc, price: price, category: cat, available: formAvail }, S.user.phone, done);
+}
+function menuToggle(id) {
+  var st = ownerStore();
+  if (!st) return;
+  var rows = cloudMenu(st.id) || [], it = null, i;
+  for (i = 0; i < rows.length; i++) if (rows[i].id === id) it = rows[i];
+  if (!it) return;
+  var next = it.available === false;
+  MENU.patch(id, { available: next }, function (item, err) {
+    if (!item) { toast(err ? "مش عارف أحدّث، جرب تاني" : "مش مسموح تعدّل الصنف ده"); return; }
+    item.emo = it.emo;
+    var list = (cloudMenu(st.id) || []).slice(), j;
+    for (j = 0; j < list.length; j++) if (list[j].id === id) list[j] = item;
+    S.menu[st.id] = list;
+    saveMenu();
+    render();
+    toast(next ? "الصنف بقى متاح" : "الصنف اتعلم غير متاح");
+  });
+}
+function menuDelete(id) {
+  var st = ownerStore();
+  if (!st) return;
+  var rows = cloudMenu(st.id) || [], it = null, i;
+  for (i = 0; i < rows.length; i++) if (rows[i].id === id) it = rows[i];
+  if (!it) return;
+  askSheet("تحذف " + it.name + "؟", "الصنف هيتشال من منيو المتجر نهائي.", "احذف", function () {
+    MENU.remove(id, function (ok, err) {
+      if (!ok) { toast(err ? "مش عارف أحذف، جرب تاني" : "مش مسموح تحذف الصنف ده"); return; }
+      S.menu[st.id] = (cloudMenu(st.id) || []).filter(function (r) { return r.id !== id; });
+      saveMenu();
+      render();
+      toast("الصنف اتحذف");
+    });
+  });
+}
+function menuImport() {
+  var st = ownerStore();
+  if (!st || !S.user) return;
+  var items = mockItems(st.id);
+  askSheet("تنقل منيو التطبيق؟", "هيترفع " + items.length + " صنف على منيو المتجر، وبعدين تعدّل عليهم زي ما تحب.", "انقل المنيو", function () {
+    var rows = items.map(function (it) {
+      return { store_id: st.id, name: it.name, description: it.desc, price: it.price, category: it.category, available: true, owner_phone: S.user.phone };
+    });
+    fetch(CLOUD.BASE + "/rest/v1/menu_items", {
+      method: "POST",
+      headers: CLOUD.headers({ "Content-Type": "application/json", "Prefer": "return=representation" }),
+      body: JSON.stringify(rows)
+    }).then(function (res) {
+      if (!res.ok) throw new Error("http " + res.status);
+      return res.json();
+    }).then(function () {
+      menuSync(st.id, true, function (ok) { render(); toast(ok ? "المنيو اترفعت" : "اترفعت، حدّث الصفحة"); });
+    })["catch"](function () { toast("مش عارف أرفع المنيو، جرب تاني"); });
+  });
+}
+
 function ownerHTML() {
   var st = ownerStore();
   var head = '<div class="screen-head" style="display:flex;align-items:center;gap:10px">' +
     '<div style="flex:1"><h2>' + (st ? esc(st.name) : "متجري") + "</h2>" +
     "<p>" + (st ? "صاحب مطعم • " + ltr(phonePretty(S.user.phone)) : "الرقم " + ltr(phonePretty(S.user.phone)) + " مش مربوط بمتجر") + "</p></div>" +
-    '<button class="btn ghost sm" data-act="logout">خروج</button></div>';
-  var body;
+    '<button class="btn ghost sm" data-act="logout" style="width:auto;padding:0 16px;flex:none">خروج</button></div>';
   if (!st) {
-    body = '<div class="empty"><div class="ic">🏪</div><h3>مفيش متجر بالرقم ده</h3>' +
-      "<p>كل متجر ليه رقم صاحبه. جرّب رقم من الأرقام اللي تحت.</p></div>";
+    return head + '<div class="wrap" style="padding-top:4px"><div class="empty"><div class="ic">🏪</div><h3>مفيش متجر بالرقم ده</h3>' +
+      "<p>كل متجر ليه رقم صاحبه. جرّب رقم من الأرقام اللي تحت.</p></div>" +
+      '<div class="card" style="margin:16px 0 30px"><h3 style="margin:0 0 8px;font-size:15px">أرقام المتاجر للتجربة</h3>' +
+      ownersListHTML() + "</div></div>";
+  }
+  var seg = '<div class="seg">' +
+    '<button class="' + (S.ownerTab === "menu" ? "" : "on") + '" data-act="owner-tab" data-tab="orders">الطلبات</button>' +
+    '<button class="' + (S.ownerTab === "menu" ? "on" : "") + '" data-act="owner-tab" data-tab="menu">المنيو</button></div>';
+  var body;
+  if (S.ownerTab === "menu") {
+    body = ownerMenuHTML(st);
   } else if (!S.ownerOrders.length) {
     body = '<div class="empty"><div class="ic">🧾</div><h3>مفيش طلبات لسه</h3>' +
       "<p>أول ما حد يطلب من متجرك، الطلب هينزل هنا.</p></div>";
   } else {
     body = S.ownerOrders.map(ownerOrderHTML).join("");
   }
-  return head + '<div class="wrap" style="padding-top:4px">' + body +
+  var tail = S.ownerTab === "menu" ? "" :
     '<div class="card" style="margin:16px 0 30px"><h3 style="margin:0 0 8px;font-size:15px">أرقام المتاجر للتجربة</h3>' +
-    ownersListHTML() + "</div></div>";
+    ownersListHTML() + "</div>";
+  return head + seg + '<div class="wrap" style="padding-top:4px">' + body + tail + '<div style="height:26px"></div></div>';
 }
 function advanceOrder(id) {
   var o = null, i;
@@ -910,6 +1265,8 @@ function render() {
   }
   if (r.name === "orders" || r.name === "track") cloudSync(false);
   if (r.name === "owner") ownerSync(false);
+  if (r.name === "store") menuSync(r.id, false);
+  if (r.name === "owner" && S.ownerTab === "menu" && ownerStore()) menuSync(ownerStore().id, false);
 }
 
 /* ---------- login ---------- */
@@ -949,9 +1306,7 @@ function filteredStores() {
     if (S.cat !== "الكل" && st.cat !== S.cat) return false;
     if (!q) return true;
     var hay = st.name + " " + st.cat;
-    st.groups.forEach(function (g) {
-      g.items.forEach(function (it) { hay += " " + it[0] + " " + it[1]; });
-    });
+    menuOf(st.id).forEach(function (it) { hay += " " + it.name + " " + (it.desc || ""); });
     return hay.indexOf(q) !== -1;
   });
 }
@@ -1004,21 +1359,26 @@ function navHTML(active) {
 
 /* ---------- store ---------- */
 function menuItemHTML(st, it) {
-  var key = keyOf(st.id, it[0]);
+  var key = keyOf(st.id, it.name);
   var q = qtyOf(key);
-  var ctl = q
-    ? '<div class="mini"><button data-act="dec" data-key="' + esc(key) + '">−</button><b>' + q + "</b>" +
-      '<button data-act="inc" data-key="' + esc(key) + '">+</button></div>'
-    : '<button class="add" data-act="inc" data-key="' + esc(key) + '">+</button>';
-  return '<div class="mitem"><div class="txt"><h4>' + esc(it[0]) + "</h4><p>" + esc(it[1]) + "</p>" +
-    '<div class="price">' + eg(it[2]) + "</div></div>" +
-    '<div class="emo">' + it[3] + "</div>" + ctl + "</div>";
+  var off = it.available === false;
+  var ctl;
+  if (off) ctl = '<span class="lbl-off">غير متاح</span>';
+  else if (q) ctl = '<div class="mini"><button data-act="dec" data-key="' + esc(key) + '">−</button><b>' + q + "</b>" +
+      '<button data-act="inc" data-key="' + esc(key) + '">+</button></div>';
+  else ctl = '<button class="add" data-act="inc" data-key="' + esc(key) + '">+</button>';
+  return '<div class="mitem' + (off ? " off" : "") + '"><div class="txt"><h4>' + esc(it.name) + "</h4><p>" + esc(it.desc || "") + "</p>" +
+    '<div class="price">' + eg(it.price) + "</div></div>" +
+    '<div class="emo">' + (it.emo || "🍽️") + "</div>" + ctl + "</div>";
 }
 function storeHTML() {
   var st = findStore(S.route.id) || STORES[0];
-  var groups = st.groups.map(function (g) {
+  var groups = menuGroups(st.id).map(function (g) {
     return '<div class="menu-group"><h3>' + esc(g.g) + "</h3>" + g.items.map(function (it) { return menuItemHTML(st, it); }).join("") + "</div>";
   }).join("");
+  var note = (!cloudMenu(st.id) && menuErr[st.id])
+    ? '<div class="warn" style="margin:0 18px 14px">مفيش اتصال بالسيرفر، المنيو دي من نسخة محفوظة في التطبيق.</div>'
+    : "";
   var n = cartCount();
   var bar = n ? '<div class="btnbar"><button class="btn" data-act="go" data-route="cart">' +
       "<span>عرض السلة (" + n + ")</span><span style=\"opacity:.75;font-weight:600;font-size:13px;margin-right:8px\">" + eg(cartTotal()) + "</span></button></div>" +
@@ -1029,7 +1389,7 @@ function storeHTML() {
       "<div><h2>" + esc(st.name) + "</h2>" +
       '<div class="meta"><span><i>★</i> ' + st.rating.toFixed(1) + "</span><span class=\"dot\"></span>" +
       "<span>⏱ " + esc(st.time) + '</span><span class="dot"></span><span class="fee">توصيل ' + st.fee + " ج.م</span></div></div></div>" +
-    groups + bar;
+    note + groups + bar;
 }
 
 /* ---------- cart ---------- */
@@ -1051,8 +1411,11 @@ function cartHTML() {
       '<div style="height:80px"></div>' + navHTML("cart");
   }
   var st = findStore(S.cart.store);
+  var offCount = cartOffCount();
   return head +
-    '<div class="wrap"><div class="card" style="margin-bottom:12px">' +
+    '<div class="wrap">' +
+      (offCount ? '<div class="warn">' + offCount + " صنف بقى غير متاح واتشال من الحساب. <button class=\"link\" data-act=\"cart-clean\">امسحهم من السلة</button></div>" : "") +
+    '<div class="card" style="margin-bottom:12px">' +
       '<div style="display:flex;align-items:center;gap:10px;padding-bottom:8px;border-bottom:1px solid #F5F5F5;margin-bottom:4px">' +
         '<div class="emo" style="width:34px;height:34px;border-radius:10px;background:#FFF7F1;display:grid;place-items:center;font-size:17px">' + (st ? st.emo : "🍽") + "</div>" +
         '<div style="flex:1"><h4 style="font-size:14px;font-weight:800">' + esc(st ? st.name : "المتجر") + "</h4></div>" +
@@ -1336,6 +1699,35 @@ document.addEventListener("click", function (ev) {
     }
   } else if (act === "adv") {
     advanceOrder(el.getAttribute("data-id"));
+  } else if (act === "owner-tab") {
+    S.ownerTab = el.getAttribute("data-tab") === "menu" ? "menu" : "orders";
+    saveOwnerTab();
+    render();
+    if (S.ownerTab === "menu" && ownerStore()) menuSync(ownerStore().id, true);
+  } else if (act === "menu-new") {
+    menuFormSheet(null);
+  } else if (act === "menu-edit") {
+    menuFormSheet(el.getAttribute("data-id"));
+  } else if (act === "menu-del") {
+    menuDelete(el.getAttribute("data-id"));
+  } else if (act === "menu-toggle") {
+    menuToggle(el.getAttribute("data-id"));
+  } else if (act === "form-avail") {
+    formAvail = !formAvail;
+    el.classList.toggle("on", formAvail);
+  } else if (act === "menu-save") {
+    menuSaveForm();
+  } else if (act === "menu-import") {
+    menuImport();
+  } else if (act === "cart-clean") {
+    Object.keys(S.cart.items).forEach(function (k) {
+      var it = itemByKey(k);
+      if (it && it.available === false) delete S.cart.items[k];
+    });
+    if (!cartCount()) S.cart.store = null;
+    saveCart();
+    render();
+    toast("اتشالت الأصناف غير المتاحة");
   } else if (act === "verify") {
     verifyCode();
   } else if (act === "back-login") {
@@ -1445,7 +1837,12 @@ if (S.user && S.user.phone) {
   S.route = { name: "login" };
 }
 render();
-if (S.role === "owner") ownerSync(true); else cloudSync(true);
+if (S.role === "owner") {
+  ownerSync(true);
+  if (ownerStore()) menuSync(ownerStore().id, true);
+} else {
+  cloudSync(true);
+}
 
 setInterval(function () {
   if (!S.user) return;
